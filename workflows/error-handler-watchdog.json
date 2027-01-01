@@ -1,0 +1,109 @@
+{
+  "name": "Error Handler Watchdog",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "aec10a9c-bf29-4b4d-b6c8-f97c2b8b4c24",
+      "name": "When Error Handler Fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "you@example.com",
+        "subject": "=🚨 The error handler itself failed: {{ $json.workflow?.name ?? \"unknown workflow\" }}",
+        "emailType": "text",
+        "message": "=Your error handling workflow hit a problem, so an error may not have been logged or fully reported.\n\nWorkflow: {{ $json.workflow?.name ?? \"unknown\" }}\nFailed node: {{ $json.execution?.lastNodeExecuted ?? \"unknown\" }}\nError: {{ $json.execution?.error?.message ?? $json.trigger?.error?.message ?? \"no message\" }}\nExecution ID: {{ $json.execution?.id ?? \"none\" }}\nOpen it: {{ $json.execution?.url ?? \"\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "ef983715-902b-4715-9f22-69a555693dc3",
+      "name": "Email the Owner",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#your-alerts-channel"
+        },
+        "text": "=:rotating_light: *The n8n error handler itself failed*\nNode: {{ $(\"When Error Handler Fails\").first().json.execution?.lastNodeExecuted ?? \"unknown\" }}\nError: {{ $(\"When Error Handler Fails\").first().json.execution?.error?.message ?? \"no message\" }}\n{{ $(\"When Error Handler Fails\").first().json.execution?.url ?? \"\" }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "5567eb06-3e35-42d0-b89e-8f6f12d00c5c",
+      "name": "Post to Slack Too",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "content": "## Who watches the error handler?\nThis one. It runs only if **Global Error Handler** crashes. Two channels are used so one broken login cannot hide the problem.",
+        "height": 130,
+        "width": 520,
+        "color": 3
+      },
+      "id": "44e2ee07-0112-429b-b6bd-40bbad0aa865",
+      "name": "Sticky Note 983ba8ab",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -176
+      ]
+    }
+  ],
+  "connections": {
+    "When Error Handler Fails": {
+      "main": [
+        [
+          {
+            "node": "Email the Owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email the Owner": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack Too",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata",
+    "executionOrder": "v1"
+  }
+}

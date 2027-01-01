@@ -1,0 +1,348 @@
+{
+  "name": "Error Test - Fail On Purpose",
+  "nodes": [
+    {
+      "id": "cce7a7c5-2787-42d7-a81f-f64029434f60",
+      "name": "Start a Test Failure",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "error-test",
+        "responseMode": "onReceived",
+        "options": {
+          "responseData": "Test started. Check your inbox and the n8n Error Log sheet."
+        }
+      }
+    },
+    {
+      "id": "c95308dd-7bbb-4cee-8317-05e6ec754f7c",
+      "name": "Pick Failure Type",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p1",
+              "name": "isRetry",
+              "value": "={{ $json.isRetry === true }}",
+              "type": "boolean"
+            },
+            {
+              "id": "p2",
+              "name": "type",
+              "value": "={{ $json.isRetry === true ? (String($json.failedNode).includes(\"Stays Down\") ? \"down\" : \"recovers\") : String($json.query?.type ?? \"recovers\").toLowerCase() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d5761d16-b017-413c-90c1-5c2326a40e1c",
+      "name": "Retried by Error Handler",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        208
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "f0d68fa2-7469-4731-bc76-e8f92935be3a",
+      "name": "Which Failure?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "recovers",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "recovers"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "down",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "down"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "login",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "login"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "bug",
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.type }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "bug"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "data"
+        }
+      }
+    },
+    {
+      "id": "ed4548e9-2e63-4da8-afea-3a21b2b1c76d",
+      "name": "Call API That Recovers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        720,
+        -304
+      ],
+      "parameters": {
+        "url": "=https://dummyjson.com/http/{{ $json.isRetry ? 200 : 503 }}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "d87f7b5c-364e-49fc-ad14-9f464c5a1136",
+      "name": "Call API That Stays Down",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        720,
+        -128
+      ],
+      "parameters": {
+        "url": "https://dummyjson.com/http/503",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "38e2c56b-d871-4231-bffa-0c8ddb90b497",
+      "name": "Call API With Bad Login",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        720,
+        48
+      ],
+      "parameters": {
+        "url": "https://dummyjson.com/http/401",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "bce74505-1681-4302-b97c-7f611a17f3a0",
+      "name": "Run Broken Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        224
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const customer = undefined;\nreturn [{ json: { name: customer.name } }];"
+      }
+    },
+    {
+      "id": "8c6a74f9-6d3f-4908-8876-05750a78bc3f",
+      "name": "Reject Bad Data",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        720,
+        400
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "Validation failed: missing required field \"email\""
+      }
+    },
+    {
+      "id": "89fe11aa-1b73-4f2e-b1b4-acf9dd323234",
+      "name": "Sticky Note 7f176d76",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -400
+      ],
+      "parameters": {
+        "content": "## Break things on purpose\nPublish, then open the Production URL in your browser with one of these on the end:\n\n- **?type=recovers** API is down once, auto-retry fixes it (Warning)\n- **?type=down** API stays down, retries run out (Warning, then Critical)\n- **?type=login** rejected login (Critical)\n- **?type=bug** broken code (Critical)\n- **?type=data** bad input (Info)\n\nUnpublish this workflow when you have finished testing.",
+        "color": 6,
+        "width": 560,
+        "height": 280
+      }
+    }
+  ],
+  "connections": {
+    "Start a Test Failure": {
+      "main": [
+        [
+          {
+            "node": "Pick Failure Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Failure Type": {
+      "main": [
+        [
+          {
+            "node": "Which Failure?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retried by Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Pick Failure Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Which Failure?": {
+      "main": [
+        [
+          {
+            "node": "Call API That Recovers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call API That Stays Down",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call API With Bad Login",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Broken Code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Bad Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "executionOrder": "v1"
+  }
+}

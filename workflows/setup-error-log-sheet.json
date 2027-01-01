@@ -1,0 +1,277 @@
+{
+  "name": "Setup - Error Log Sheet (run once)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d051d263-92b5-40fb-a52b-75044f3b8cb6",
+      "name": "Run Setup Once",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "spreadsheet",
+        "title": "n8n Error Log",
+        "sheetsUi": {
+          "sheetValues": [
+            {
+              "title": "Error Log"
+            },
+            {
+              "title": "Dashboard"
+            }
+          ]
+        },
+        "options": {
+          "locale": "en_US"
+        }
+      },
+      "id": "9f427b51-17db-4fb4-84a6-034bb1358bf7",
+      "name": "Create Error Log Spreadsheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: {\n  'timestamp': 'x', 'workflow name': 'x', 'failed node': 'x', 'error message': 'x', 'execution ID': 'x',\n  'status': 'x', 'severity': 'x', 'error type': 'x', 'retry attempts': 'x', 'execution URL': 'x'\n} }];"
+      },
+      "id": "3dfbf011-256f-428e-b603-2ca3f7721092",
+      "name": "Log Column Headers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Error Log Spreadsheet').first().json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Error Log"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": [],
+          "matchingColumns": []
+        },
+        "options": {}
+      },
+      "id": "45a915db-8362-4b5f-8369-5950242ce15e",
+      "name": "Write Log Headers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Error Log Spreadsheet').first().json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Error Log"
+        }
+      },
+      "id": "c75d3688-a0ac-400d-bdcf-445248f3b256",
+      "name": "Remove Seed Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Every cell is a live formula, so the dashboard updates itself as errors are logged.\nconst L = \"'Error Log'!\";\nconst count = (sev) => '=COUNTIF(' + L + 'G$2:G,\"' + sev + '\")';\nconst kpis = [\n  ['Errors today', '=H15'],\n  ['Errors, last 7 days', '=SUM(H9:H15)'],\n  ['Critical, last 7 days', '=SUM(E9:E15)'],\n  ['Fixed by auto-retry, last 7 days', '=SUMPRODUCT((' + L + 'A$2:A>=D9)*(' + L + 'F$2:F=\"Resolved by retry\"))'],\n  ['Still open, all time', '=COUNTIF(' + L + 'F$2:F,\"Open\")+COUNTIF(' + L + 'F$2:F,\"Retry failed\")'],\n  ['Trend, last 14 days', '=SPARKLINE(H2:H15,{\"charttype\",\"column\";\"color\",\"#d93025\";\"ymin\",0})'],\n  ['', ''],\n  ['Critical, all time', count('Critical')],\n  ['Warning, all time', count('Warning')],\n  ['Info, all time', count('Info')],\n];\nconst topList = (col, limit) => '=IFERROR(QUERY(' + L + 'A$2:J,\"select ' + col + ', count(A) where A is not null group by ' + col + ' order by count(A) desc limit ' + limit + ' label count(A) \\'\\'\",0),\"No errors yet\")';\nconst bar = (cell, max, color) => '=IF(N(' + cell + ')=0,\"\",SPARKLINE(' + cell + ',{\"charttype\",\"bar\";\"max\",' + max + ';\"color1\",\"' + color + '\"}))';\n\nconst out = [];\nfor (let i = 0; i < 14; i++) {\n  const n = i + 2; // sheet row\n  const sev = (s) => '=COUNTIFS(' + L + 'A$2:A,$D' + n + '&\"*\",' + L + 'G$2:G,\"' + s + '\")';\n  out.push({ json: {\n    'Metric': kpis[i] ? kpis[i][0] : '',\n    'Value': kpis[i] ? kpis[i][1] : '',\n    ' ': '',\n    // New sheets run on GMT, so add 5:30 to get the IST date\n    'Date': '=TEXT(NOW()+TIME(5,30,0)-' + (13 - i) + ',\"yyyy-mm-dd\")',\n    'Critical': sev('Critical'), 'Warning': sev('Warning'), 'Info': sev('Info'),\n    'Total': '=SUM(E' + n + ':G' + n + ')',\n    'Daily trend': bar('H' + n, 'MAX(H$2:H$15)', '#d93025'),\n    '  ': '',\n    'Workflow': i === 0 ? topList('B', 10) : '',\n    'Errors': '',\n    'Share': i < 10 ? bar('L' + n, 'MAX(L$2:L$11)', '#1f3a5f') : '',\n    '   ': '',\n    'Error type': i === 0 ? topList('H', 10) : '',\n    'Count': '',\n  } });\n}\nreturn out;"
+      },
+      "id": "1b834f71-c4e5-4ad2-8e31-e783c477aff9",
+      "name": "Design Dashboard Formulas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Error Log Spreadsheet').first().json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Dashboard"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": [],
+          "matchingColumns": []
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "5e55d89f-d949-45b5-a6a1-874e8f2adc2f",
+      "name": "Write Dashboard",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Error Log Spreadsheet').first().json.spreadsheetId }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Dashboard"
+        },
+        "options": {}
+      },
+      "id": "3fcedaee-4079-416b-850b-571b5a6143a1",
+      "name": "Check Dashboard",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "content": "## Run once\nCreates the **n8n Error Log** Google Sheet with an Error Log tab and a live Dashboard tab. Running it again makes a second, empty copy.",
+        "height": 140,
+        "width": 480,
+        "color": 4
+      },
+      "id": "d400977b-9e61-430c-bcdc-b8190169b755",
+      "name": "Sticky Note e6cb7e82",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -192
+      ]
+    }
+  ],
+  "connections": {
+    "Run Setup Once": {
+      "main": [
+        [
+          {
+            "node": "Create Error Log Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Error Log Spreadsheet": {
+      "main": [
+        [
+          {
+            "node": "Log Column Headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Column Headers": {
+      "main": [
+        [
+          {
+            "node": "Write Log Headers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Log Headers": {
+      "main": [
+        [
+          {
+            "node": "Remove Seed Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Seed Row": {
+      "main": [
+        [
+          {
+            "node": "Design Dashboard Formulas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Design Dashboard Formulas": {
+      "main": [
+        [
+          {
+            "node": "Write Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Check Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata",
+    "executionOrder": "v1"
+  }
+}

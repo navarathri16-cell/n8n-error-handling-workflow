@@ -1,0 +1,964 @@
+{
+  "name": "Global Error Handler",
+  "nodes": [
+    {
+      "id": "e2b79ac5-644e-42ed-ae12-9db884f5a690",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "49d9a7e7-521d-4f82-9fe2-c3f2ac79f3f8",
+      "name": "Settings (edit here)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "alertEmail",
+              "value": "you@example.com",
+              "type": "string"
+            },
+            {
+              "id": "s2",
+              "name": "retryWorkflowIds",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "s3",
+              "name": "maxRetries",
+              "value": 3,
+              "type": "number"
+            },
+            {
+              "id": "s4",
+              "name": "retryWaitSeconds",
+              "value": 15,
+              "type": "number"
+            },
+            {
+              "id": "s5",
+              "name": "logSheetUrl",
+              "value": "https://docs.google.com/spreadsheets/d/YOUR_SPREADSHEET_ID/edit",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0800137d-b03c-4db7-81b5-b8756537a9cc",
+      "name": "Extract Error Details + Severity",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Turns the raw error into clean fields, then grades it Critical / Warning / Info.\nconst d = $input.first().json;\nconst run = d.execution || {};\nconst err = run.error || (d.trigger && d.trigger.error) || {};\nconst wf = d.workflow || {};\n\n// Tidy text and hide anything that looks like a secret\nconst clean = (s) => String(s === undefined || s === null ? '' : s)\n  .replace(/bearer\\s+[\\w.~+\\/=-]+/gi, 'Bearer [hidden]')\n  .replace(/((?:api[_-]?key|token|password|secret)[\"']?\\s*[=:]\\s*[\"']?)[^\\s\"'&,]+/gi, '$1[hidden]')\n  .replace(/\\s+/g, ' ').trim();\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n\nconst errorMessage = (clean(err.message) || clean(err.description) || 'No error message provided').slice(0, 1000);\nconst detail = clean(err.description).slice(0, 500);\nconst failedNode = run.lastNodeExecuted || (err.node && err.node.name) || (d.trigger ? 'Trigger (workflow could not start)' : 'Unknown node');\nconst httpCode = String(err.httpCode || err.statusCode || '');\nconst codeText = String(err.code || (err.cause && err.cause.code) || '');\nconst text = [errorMessage, detail, codeText, err.name].join(' ').toLowerCase();\n\n// Rules are checked top to bottom. First match wins. Add your own here.\nconst rules = [\n  { type: 'Login or permission', severity: 'Critical', transient: false, http: ['401', '403'], words: /unauthori[sz]ed|forbidden|invalid (api key|credential|token|grant)|authentication|authorization failed|token (has )?expired|permission|access denied/, hint: 'Reconnect the credential used by this node.' },\n  { type: 'Quota or billing', severity: 'Critical', transient: false, http: ['402'], words: /insufficient.?(quota|funds|credit)|billing|payment required|quota exceeded/, hint: 'Check the plan or credits of the service this node calls.' },\n  { type: 'Rate limit', severity: 'Warning', transient: true, http: ['429'], words: /rate limit|too many requests/, hint: 'Too many calls too fast. Wait, or add a delay between calls.' },\n  { type: 'Timeout or network', severity: 'Warning', transient: true, http: ['408'], words: /timed? ?out|timeout|etimedout|econnreset|econnrefused|econnaborted|enotfound|eai_again|socket hang up|network error/, hint: 'Usually clears by itself. If it repeats, check that the service is online.' },\n  { type: 'Service down', severity: 'Warning', transient: true, http: ['500', '502', '503', '504'], words: /service unavailable|bad gateway|gateway time|internal server error|temporarily unavailable|overloaded/, hint: 'The other service had a problem. Usually clears by itself.' },\n  { type: 'Out of memory', severity: 'Critical', transient: false, http: [], words: /out of memory|heap|execution crashed/, hint: 'Process fewer items at a time with a Loop node.' },\n  { type: 'Bad or missing data', severity: 'Info', transient: false, http: ['400', '404', '409', '422'], words: /not found|validation|invalid (email|input|format)|missing (required|field)|required field|bad request/, hint: 'Check the input data this node received.' },\n  { type: 'Code or setup bug', severity: 'Critical', transient: false, http: [], words: /typeerror|referenceerror|syntaxerror|is not defined|is not a function|cannot read propert|unexpected token|invalid syntax|expression/, hint: 'Will fail every time until fixed. Open the node and check its code or expressions.' },\n];\nlet rule = rules.find(r => r.http.includes(httpCode));\nif (!rule) rule = rules.find(r => r.words.test(text));\nif (!rule) rule = { type: 'Other', severity: 'Warning', transient: false, hint: 'Open the execution to see what happened.' };\n\nconst workflowId = String(wf.id || '');\nconst executionId = String(run.id || '');\nconst allowList = String(d.retryWorkflowIds || '').split(',').map(s => s.trim()).filter(Boolean);\nconst allowed = allowList.includes(workflowId);\n\n// A failed auto-retry reports itself too. The original run is already being handled, so stop here.\nif (allowed && run.mode === 'integrated') return [];\n\nconst willRetry = rule.transient && allowed && executionId !== '';\nconst executionUrl = run.url || (executionId ? 'https://YOUR-N8N-URL/workflow/' + workflowId + '/executions/' + executionId : 'https://YOUR-N8N-URL/workflow/' + workflowId);\nconst timestamp = DateTime.now().setZone('Asia/Kolkata').toFormat('yyyy-MM-dd HH:mm:ss');\nconst workflowName = wf.name || 'Unknown workflow';\nconst look = { Critical: ['🔴', '#d93025'], Warning: ['🟠', '#e37400'], Info: ['🔵', '#1a73e8'] }[rule.severity];\nconst next = willRetry ? 'Retrying automatically, up to ' + d.maxRetries + ' times. A second email will tell you the result.' : 'No automatic retry. This one needs you.';\n\nconst row = (k, v) => '<tr><td style=\"padding:6px 14px 6px 0;color:#666;vertical-align:top\">' + k + '</td><td style=\"padding:6px 0\"><b>' + v + '</b></td></tr>';\nconst alertHtml = '<div style=\"font-family:Arial,sans-serif;max-width:600px\">'\n  + '<p><span style=\"background:' + look[1] + ';color:#fff;padding:4px 10px;border-radius:12px;font-weight:bold\">' + rule.severity + '</span></p>'\n  + '<h2 style=\"margin:0 0 8px\">' + esc(workflowName) + ' failed</h2><table style=\"border-collapse:collapse\">'\n  + row('Failed node', esc(failedNode)) + row('Error', esc(errorMessage)) + (detail && detail !== errorMessage ? row('Details', esc(detail)) : '')\n  + row('Type', rule.type + (httpCode ? ' (HTTP ' + httpCode + ')' : '')) + row('Execution ID', executionId || 'none') + row('Time', timestamp + ' IST') + row('Likely fix', rule.hint) + row('Next step', next)\n  + '</table><p><a href=\"' + esc(executionUrl) + '\">Open the failed run</a> &nbsp;|&nbsp; <a href=\"' + esc(d.logSheetUrl) + '\">Open the error log</a></p></div>';\nconst alertText = look[0] + ' *' + rule.severity + '*: ' + workflowName + ' failed\\nNode: ' + failedNode + '\\nError: ' + errorMessage + '\\nExecution: ' + (executionId || 'none') + '\\nLikely fix: ' + rule.hint + '\\n' + executionUrl;\n\nreturn [{ json: {\n  timestamp, workflowName, workflowId, failedNode, errorMessage, executionId, executionUrl,\n  severity: rule.severity, errorType: rule.type, status: willRetry ? 'Retrying' : 'Open', willRetry,\n  maxRetries: d.maxRetries, retryWaitSeconds: d.retryWaitSeconds, alertEmail: d.alertEmail,\n  alertSubject: look[0] + ' [' + rule.severity + '] ' + workflowName + ' failed at ' + failedNode, alertHtml, alertText\n} }];"
+      }
+    },
+    {
+      "id": "535cfe2a-f18d-40f1-b7f5-e8430d0d675f",
+      "name": "Log Error to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SPREADSHEET_ID",
+          "cachedResultName": "n8n Error Log"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Error Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow name": "={{ $json.workflowName }}",
+            "failed node": "={{ $json.failedNode }}",
+            "error message": "={{ $json.errorMessage }}",
+            "execution ID": "={{ $json.executionId }}",
+            "status": "={{ $json.status }}",
+            "severity": "={{ $json.severity }}",
+            "error type": "={{ $json.errorType }}",
+            "retry attempts": "0",
+            "execution URL": "={{ $json.executionUrl }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow name",
+              "displayName": "workflow name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failed node",
+              "displayName": "failed node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error message",
+              "displayName": "error message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution ID",
+              "displayName": "execution ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "severity",
+              "displayName": "severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error type",
+              "displayName": "error type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "retry attempts",
+              "displayName": "retry attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution URL",
+              "displayName": "execution URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "useAppend": true
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "0cb7a1f3-02b2-4307-9244-f1b68645b997",
+      "name": "Send Alert Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Extract Error Details + Severity').first().json.alertEmail }}",
+        "subject": "={{ $('Extract Error Details + Severity').first().json.alertSubject }}",
+        "emailType": "html",
+        "message": "={{ $('Extract Error Details + Severity').first().json.alertHtml }}{{ $('Save to Backup Table').isExecuted ? '<p style=\"color:#d93025\"><b>Note:</b> Google Sheets logging failed, so this error was saved in the n8n data table Error Log Backup instead.</p>' : '' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "755437ea-f5a0-40b7-bffb-db880cf893e2",
+      "name": "Save to Backup Table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        208
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_DATA_TABLE_ID",
+          "cachedResultName": "Error Log Backup"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "loggedAt": "={{ $('Extract Error Details + Severity').first().json.timestamp }}",
+            "workflowName": "={{ $('Extract Error Details + Severity').first().json.workflowName }}",
+            "failedNode": "={{ $('Extract Error Details + Severity').first().json.failedNode }}",
+            "errorMessage": "={{ $('Extract Error Details + Severity').first().json.errorMessage }}",
+            "executionId": "={{ $('Extract Error Details + Severity').first().json.executionId }}",
+            "severity": "={{ $('Extract Error Details + Severity').first().json.severity }}",
+            "errorType": "={{ $('Extract Error Details + Severity').first().json.errorType }}",
+            "sheetProblem": "={{ String($json.error?.message ?? $json.error ?? \"unknown\") }}"
+          },
+          "schema": [
+            {
+              "id": "loggedAt",
+              "displayName": "loggedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "workflowName",
+              "displayName": "workflowName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "failedNode",
+              "displayName": "failedNode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "errorMessage",
+              "displayName": "errorMessage",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "executionId",
+              "displayName": "executionId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "severity",
+              "displayName": "severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "errorType",
+              "displayName": "errorType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "sheetProblem",
+              "displayName": "sheetProblem",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "616d9be1-cd95-4a92-9a2a-fa1b84d0116e",
+      "name": "Transient Error + Allowed to Retry?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Extract Error Details + Severity').first().json.willRetry }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dbd53e46-7739-4514-bb90-627432916e3c",
+      "name": "Fallback Alert on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1344,
+        208
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#your-alerts-channel"
+        },
+        "messageType": "text",
+        "text": "={{ $('Extract Error Details + Severity').first().json.alertText }}\n_(Sent here because the alert email could not be sent.)_",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d0a618dd-c2b3-4527-b1bb-2218c2cfc50f",
+      "name": "Fail Loudly - No Alert Sent",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        320
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Email and Slack alerts both failed for execution {{ $('Extract Error Details + Severity').first().json.executionId }} of {{ $('Extract Error Details + Severity').first().json.workflowName }}"
+      }
+    },
+    {
+      "id": "a4adfb9b-3974-405a-8299-09c0f665e44c",
+      "name": "Count Retry Attempt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1792,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c1",
+              "name": "attempt",
+              "value": "={{ $runIndex + 1 }}",
+              "type": "number"
+            },
+            {
+              "id": "c2",
+              "name": "isRetry",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "c3",
+              "name": "originalExecutionId",
+              "value": "={{ $('Extract Error Details + Severity').first().json.executionId }}",
+              "type": "string"
+            },
+            {
+              "id": "c4",
+              "name": "failedNode",
+              "value": "={{ $('Extract Error Details + Severity').first().json.failedNode }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d86d2733-f197-4f55-b812-ae837eda00cb",
+      "name": "Wait Longer Each Time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.attempt * $('Extract Error Details + Severity').first().json.retryWaitSeconds }}",
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "7da212d2-c49e-44ba-b786-6bdaba8f0c39",
+      "name": "Re-run Failed Workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2240,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Extract Error Details + Severity').first().json.workflowId }}"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9348f159-25c9-4025-b154-5fa9d446b144",
+      "name": "Retry Worked",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2464,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "o1",
+              "name": "status",
+              "value": "Resolved by retry",
+              "type": "string"
+            },
+            {
+              "id": "o2",
+              "name": "severity",
+              "value": "={{ $('Extract Error Details + Severity').first().json.severity }}",
+              "type": "string"
+            },
+            {
+              "id": "o3",
+              "name": "attempts",
+              "value": "={{ $('Count Retry Attempt').last().json.attempt }}",
+              "type": "string"
+            },
+            {
+              "id": "o4",
+              "name": "subject",
+              "value": "=✅ Fixed by itself: {{ $('Extract Error Details + Severity').first().json.workflowName }}",
+              "type": "string"
+            },
+            {
+              "id": "o5",
+              "name": "summary",
+              "value": "The workflow ran fine on retry. Nothing for you to do.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "736c632a-0512-4ef0-8238-7601e22c0d8a",
+      "name": "Tries Left?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2464,
+        208
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Count Retry Attempt').last().json.attempt }}",
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              },
+              "rightValue": "={{ $('Extract Error Details + Severity').first().json.maxRetries }}"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "16f426d8-fa9b-48f7-ab10-5ce593aa0ca5",
+      "name": "All Retries Failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2688,
+        304
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "status",
+              "value": "Retry failed",
+              "type": "string"
+            },
+            {
+              "id": "f2",
+              "name": "severity",
+              "value": "Critical",
+              "type": "string"
+            },
+            {
+              "id": "f3",
+              "name": "attempts",
+              "value": "={{ $('Count Retry Attempt').last().json.attempt }}",
+              "type": "string"
+            },
+            {
+              "id": "f4",
+              "name": "subject",
+              "value": "=🔴 [Critical] Still failing after retries: {{ $('Extract Error Details + Severity').first().json.workflowName }}",
+              "type": "string"
+            },
+            {
+              "id": "f5",
+              "name": "summary",
+              "value": "Every automatic retry failed, so this is now marked Critical and needs you.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "ae7b3800-e0ad-4e5f-8e41-e5dbf29708f2",
+      "name": "Update Status in Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2912,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SPREADSHEET_ID",
+          "cachedResultName": "n8n Error Log"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Error Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "execution ID"
+          ],
+          "value": {
+            "execution ID": "={{ $('Extract Error Details + Severity').first().json.executionId }}",
+            "status": "={{ $json.status }}",
+            "severity": "={{ $json.severity }}",
+            "retry attempts": "={{ $json.attempts }}"
+          },
+          "schema": [
+            {
+              "id": "execution ID",
+              "displayName": "execution ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "severity",
+              "displayName": "severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "retry attempts",
+              "displayName": "retry attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "089eb00d-7837-4d8a-80a6-810cead3ebc1",
+      "name": "Email Retry Result",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3136,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Extract Error Details + Severity').first().json.alertEmail }}",
+        "subject": "={{ $('Retry Worked').isExecuted ? $('Retry Worked').first().json.subject : $('All Retries Failed').first().json.subject }}",
+        "emailType": "html",
+        "message": "=<div style=\"font-family:Arial,sans-serif\"><p><b>{{ $('Retry Worked').isExecuted ? $('Retry Worked').first().json.summary : $('All Retries Failed').first().json.summary }}</b></p><p>Failed node: {{ $('Extract Error Details + Severity').first().json.failedNode }}<br>Retries used: {{ $('Count Retry Attempt').last().json.attempt }}<br>Original execution ID: {{ $('Extract Error Details + Severity').first().json.executionId }}</p><p><a href=\"{{ $('Extract Error Details + Severity').first().json.executionUrl }}\">Open the original run</a></p></div>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "d3881c5a-a8ff-43d7-93e7-88a4340c70c1",
+      "name": "Sticky Note abe46c0f",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -330
+      ],
+      "parameters": {
+        "content": "## Global Error Handler\n**Connect a workflow:** open it > Settings > Error workflow > pick **Global Error Handler**. Only live (production) runs trigger it, not test runs.\n\n**Auto-retry is opt-in**, because re-running a whole workflow can send the same email twice. To allow it: add a *When Executed by Another Workflow* trigger (Accept all data) to that workflow, publish it, and add its ID to **retryWorkflowIds** in Settings (comma separated).\n\n**Never silent:** Sheet fails > backup table. Email fails > Slack. Both fail > this run errors and **Error Handler Watchdog** takes over.",
+        "color": 4,
+        "width": 760,
+        "height": 290
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Settings (edit here)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings (edit here)": {
+      "main": [
+        [
+          {
+            "node": "Extract Error Details + Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Error Details + Severity": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error to Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Send Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save to Backup Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert Email": {
+      "main": [
+        [
+          {
+            "node": "Transient Error + Allowed to Retry?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback Alert on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Backup Table": {
+      "main": [
+        [
+          {
+            "node": "Send Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transient Error + Allowed to Retry?": {
+      "main": [
+        [
+          {
+            "node": "Count Retry Attempt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback Alert on Slack": {
+      "main": [
+        [
+          {
+            "node": "Transient Error + Allowed to Retry?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fail Loudly - No Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Count Retry Attempt": {
+      "main": [
+        [
+          {
+            "node": "Wait Longer Each Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Longer Each Time": {
+      "main": [
+        [
+          {
+            "node": "Re-run Failed Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Re-run Failed Workflow": {
+      "main": [
+        [
+          {
+            "node": "Retry Worked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tries Left?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Worked": {
+      "main": [
+        [
+          {
+            "node": "Update Status in Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tries Left?": {
+      "main": [
+        [
+          {
+            "node": "Count Retry Attempt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "All Retries Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All Retries Failed": {
+      "main": [
+        [
+          {
+            "node": "Update Status in Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Status in Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Email Retry Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata",
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all"
+  }
+}
