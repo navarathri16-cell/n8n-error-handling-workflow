@@ -105,6 +105,12 @@ n8n only calls an error workflow for live runs, not for test runs in the editor.
 
 Not tested yet: a successful Slack alert, because the Slack account needed reconnecting.
 
+## Screenshots
+
+Email sent after the `recovers` test fixed itself on the first retry:
+
+![Email titled "Fixed by itself", showing the failed node, 1 retry used and the original execution ID](screenshots/retry-success-email.png)
+
 ## Built with
 
 n8n, Google Sheets, Gmail and Slack
