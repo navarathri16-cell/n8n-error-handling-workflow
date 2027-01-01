@@ -107,6 +107,10 @@ Not tested yet: a successful Slack alert, because the Slack account needed recon
 
 ## Screenshots
 
+Error log in Google Sheets, with the status, severity and retry count of each test error:
+
+![Google Sheet with nine logged errors: three resolved by retry, one retry failed and five open](screenshots/error-log-sheet.png)
+
 Email sent after the `recovers` test fixed itself on the first retry:
 
 ![Email titled "Fixed by itself", showing the failed node, 1 retry used and the original execution ID](screenshots/retry-success-email.png)
